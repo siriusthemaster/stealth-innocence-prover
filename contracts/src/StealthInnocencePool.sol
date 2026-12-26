@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {
+    IPPEntrypoint,
+    IPPPool,
+    IPoseidon2,
+    IGroth16Verifier,
+    IAssociationSetRegistry
+} from "./interfaces/IStealthSink.sol";
+
+/// @title StealthInnocencePool
+/// @notice Privacy Pools ETH deposit and non-interactive innocence sweep contract wired to
+/// 7702-receive / PrivacyPoolsSink interfaces. Maintains an on-chain depth-16 Poseidon(2)
+/// incremental Merkle tree and verifies BN254 Groth16 dual-root proofs (stateRoot + aspRoot).
+contract StealthInnocencePool is IPPEntrypoint, IPPPool {
+    uint256 public constant TREE_DEPTH = 16;
+    uint256 public constant MAX_LEAVES = 1 << TREE_DEPTH; // 65,536
+    uint256 public constant ROOT_HISTORY_SIZE = 64;
+    uint256 public constant SNARK_SCALAR_FIELD =
+        21888242871839275222246405745257275088548364400416034343698204186575808495617;
+    address public constant NATIVE_ASSET = 0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE;
+
+    struct Groth16Proof {
+        uint256[2] pA;
+        uint256[2][2] pB;
+        uint256[2] pC;
+    }
+
+    struct SweepParams {
+        uint256 stateRoot;
+        uint256 aspRoot;
+        uint256 nullifierHash;
+        uint256 value;
+        address payable recipient;
+        address payable relayer;
+        uint256 relayerFee;
+    }
+
+    IGroth16Verifier public immutable VERIFIER;
+    IPoseidon2 public immutable POSEIDON;
+    IAssociationSetRegistry public immutable ASP_REGISTRY;
+    uint256 public immutable POOL_SCOPE;
+
+    uint256 public nextLeafIndex;
+    uint256 public currentRootIndex;
+    uint256 public totalActiveDeposits;
+    uint256 public totalDepositedCount;
+    uint256 public totalSweptCount;
+
+    mapping(uint256 => uint256) public stateRoots;
+    mapping(uint256 => uint256) public filledSubtrees;
+    mapping(uint256 => uint256) public zeros;
+    mapping(uint256 => bool) public nullifierSpent;
+    mapping(uint256 => bool) public commitmentExists;
+
+    uint256 private _locked = 1;
+
+    event StealthDeposit(
+        address indexed depositor,
+        uint256 indexed commitment,
+        uint256 indexed precommitment,
+        uint256 value,
+        uint256 leafIndex,
+        uint256 newStateRoot
+    );
+
+    event InnocenceSweep(
+        uint256 indexed nullifierHash,
+        address indexed recipient,
+        address indexed relayer,
+        uint256 value,
+        uint256 relayerFee,
+        uint256 aspRoot
+    );
+
+    error ZeroAddress();
+    error ZeroValue();
+    error InvalidPrecommitment();
+    error InvalidNullifier();
+    error TreeFull();
+    error UnknownStateRoot();
+    error InvalidAspRoot();
+    error AspRegistryPaused();
+    error NullifierAlreadySpent();
+    error FeeExceedsValue();
+    error ZeroRelayerWithFee();
+    error InvalidProof();
+    error TransferFailed();
+    error Reentrancy();
+    error UnsupportedAsset();
+
+    modifier nonReentrant() {
+        if (_locked != 1) revert Reentrancy();
+        _locked = 2;
+        _;
+        _locked = 1;
+    }
+
+    constructor(address verifier, address poseidon, address aspRegistry) {
+        if (verifier == address(0) || poseidon == address(0) || aspRegistry == address(0)) {
+            revert ZeroAddress();
+        }
+        VERIFIER = IGroth16Verifier(verifier);
+        POSEIDON = IPoseidon2(poseidon);
+        ASP_REGISTRY = IAssociationSetRegistry(aspRegistry);
+        POOL_SCOPE = uint256(keccak256(abi.encodePacked(address(this), block.chainid, NATIVE_ASSET)))
+            % SNARK_SCALAR_FIELD;
+
+        uint256 currentZero = 0;
+        zeros[0] = currentZero;
+        filledSubtrees[0] = currentZero;
+        for (uint256 i = 1; i < TREE_DEPTH; ++i) {
+            currentZero = POSEIDON.poseidon([currentZero, currentZero]);
+            zeros[i] = currentZero;
+            filledSubtrees[i] = currentZero;
+        }
+        stateRoots[0] = POSEIDON.poseidon([currentZero, currentZero]);
+    }
+
+    function ASSET() external pure returns (address) {
+        return NATIVE_ASSET;
+    }
+
+    function SCOPE() external view returns (uint256) {
+        return POOL_SCOPE;
+    }
+
+    function scopeToPool(uint256 scope) external view returns (address) {
+        return scope == POOL_SCOPE ? address(this) : address(0);
+    }
+
+    /// @notice Deposit ETH under a PrivacyPoolsSink-compatible precommitment = Poseidon(nullifier, secret).
+    function deposit(uint256 precommitment) external payable nonReentrant returns (uint256 commitment) {
+        if (msg.value == 0) revert ZeroValue();
+        if (precommitment == 0 || precommitment >= SNARK_SCALAR_FIELD) revert InvalidPrecommitment();
+        if (nextLeafIndex >= MAX_LEAVES) revert TreeFull();
+
+        commitment = POSEIDON.poseidon([precommitment, msg.value]);
+        uint256 leafIndex = nextLeafIndex;
+        uint256 newRoot = _insertLeaf(commitment);
+
+        commitmentExists[commitment] = true;
+        totalActiveDeposits += msg.value;
+        totalDepositedCount += 1;
+
+        emit StealthDeposit(msg.sender, commitment, precommitment, msg.value, leafIndex, newRoot);
+    }
+
+    /// @notice IPPEntrypoint ERC-20 overload; this native ETH pool rejects non-native assets cleanly.
+    function deposit(address, uint256, uint256) external pure returns (uint256) {
+        revert UnsupportedAsset();
+    }
+
+    /// @notice Sweep a stealth deposit privately using a non-interactive Groth16 innocence proof.
+    /// Compatible with standard EOAs, EIP-7702 delegated EOAs, and smart contract recipients.
+    function sweepWithInnocenceProof(Groth16Proof calldata proof, SweepParams calldata params)
+        external
+        nonReentrant
+    {
+        if (params.value == 0) revert ZeroValue();
+        if (params.recipient == address(0)) revert ZeroAddress();
+        if (params.nullifierHash == 0 || params.nullifierHash >= SNARK_SCALAR_FIELD) revert InvalidNullifier();
+        if (params.relayerFee > params.value) revert FeeExceedsValue();
+        if (params.relayerFee != 0 && params.relayer == address(0)) revert ZeroRelayerWithFee();
+        if (nullifierSpent[params.nullifierHash]) revert NullifierAlreadySpent();
+        if (!isKnownStateRoot(params.stateRoot)) revert UnknownStateRoot();
+        if (ASP_REGISTRY.paused()) revert AspRegistryPaused();
+        if (!ASP_REGISTRY.isValidRoot(params.aspRoot)) revert InvalidAspRoot();
+
+        uint256 contextHash = computeContextHash(params.recipient, params.relayer, params.relayerFee);
+        uint256[5] memory pubSignals = [
+            params.stateRoot,
+            params.aspRoot,
+            params.nullifierHash,
+            params.value,
+            contextHash
+        ];
+
+        bool ok = VERIFIER.verifyProof(proof.pA, proof.pB, proof.pC, pubSignals);
+        if (!ok) revert InvalidProof();
+
+        nullifierSpent[params.nullifierHash] = true;
+        totalActiveDeposits -= params.value;
+        totalSweptCount += 1;
+
+        emit InnocenceSweep(
+            params.nullifierHash,
+            params.recipient,
+            params.relayer,
+            params.value,
+            params.relayerFee,
+            params.aspRoot
+        );
+
+        uint256 recipientAmount = params.value - params.relayerFee;
+        if (recipientAmount != 0) {
+            (bool sentRecipient,) = params.recipient.call{value: recipientAmount}("");
+            if (!sentRecipient) revert TransferFailed();
+        }
+        if (params.relayerFee != 0) {
+            (bool sentRelayer,) = params.relayer.call{value: params.relayerFee}("");
+            if (!sentRelayer) revert TransferFailed();
+        }
+    }
+
+    /// @notice Computes the public contextHash bound inside the Groth16 circuit.
+    function computeContextHash(address recipient, address relayer, uint256 relayerFee)
+        public
+        view
+        returns (uint256)
+    {
+        return uint256(keccak256(abi.encode(block.chainid, address(this), recipient, relayer, relayerFee)))
+            % SNARK_SCALAR_FIELD;
+    }
+
+    function latestStateRoot() external view returns (uint256) {
+        return stateRoots[currentRootIndex];
+    }
+
+    function isKnownStateRoot(uint256 root) public view returns (bool) {
+        if (root == 0) return false;
+        uint256 idx = currentRootIndex;
+        for (uint256 i = 0; i < ROOT_HISTORY_SIZE; ++i) {
+            if (stateRoots[idx] == root) return true;
+            idx = idx == 0 ? ROOT_HISTORY_SIZE - 1 : idx - 1;
+        }
+        return false;
+    }
+
+    /// @notice Returns true for standard EOAs (code.length == 0) and EIP-7702 delegated EOAs
+    /// (23-byte delegation designator starting with 0xef0100).
+    function isEoaOr7702Delegated(address account) external view returns (bool) {
+        bytes memory code = account.code;
+        if (code.length == 0) return true;
+        return code.length == 23 && code[0] == 0xef && code[1] == 0x01 && code[2] == 0x00;
+    }
+
+    function _insertLeaf(uint256 leaf) private returns (uint256 newRoot) {
+        uint256 currentIndex = nextLeafIndex;
+        uint256 currentHash = leaf;
+        uint256 left;
+        uint256 right;
+
+        for (uint256 i = 0; i < TREE_DEPTH; ++i) {
+            if ((currentIndex & 1) == 0) {
+                left = currentHash;
+                right = zeros[i];
+                filledSubtrees[i] = currentHash;
+            } else {
+                left = filledSubtrees[i];
+                right = currentHash;
+            }
+            currentHash = POSEIDON.poseidon([left, right]);
+            currentIndex >>= 1;
+        }
+
+        uint256 newRootIndex = (currentRootIndex + 1) % ROOT_HISTORY_SIZE;
+        currentRootIndex = newRootIndex;
+        stateRoots[newRootIndex] = currentHash;
+        nextLeafIndex += 1;
+        return currentHash;
+    }
+}

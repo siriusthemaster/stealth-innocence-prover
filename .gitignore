@@ -1,0 +1,8 @@
+node_modules/
+dist/
+bin/
+contracts/out/
+contracts/cache/
+artifacts/pot15_final.ptau
+artifacts/innocence.sym
+.DS_Store
