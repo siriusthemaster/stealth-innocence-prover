@@ -73,6 +73,7 @@ contract Groth16Verifier {
             function checkField(v) {
                 if iszero(lt(v, r)) {
                     mstore(0, 0)
+                    // slither-disable-next-line incorrect-return
                     return(0, 0x20)
                 }
             }
@@ -89,6 +90,7 @@ contract Groth16Verifier {
 
                 if iszero(success) {
                     mstore(0, 0)
+                    // slither-disable-next-line incorrect-return
                     return(0, 0x20)
                 }
 
@@ -99,6 +101,7 @@ contract Groth16Verifier {
 
                 if iszero(success) {
                     mstore(0, 0)
+                    // slither-disable-next-line incorrect-return
                     return(0, 0x20)
                 }
             }
@@ -190,7 +193,8 @@ contract Groth16Verifier {
             let isValid := checkPairing(_pA, _pB, _pC, _pubSignals, pMem)
 
             mstore(0, isValid)
-             return(0, 0x20)
+             // slither-disable-next-line incorrect-return
+                    return(0, 0x20)
          }
      }
  }

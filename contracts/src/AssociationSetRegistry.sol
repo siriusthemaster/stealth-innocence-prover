@@ -153,6 +153,7 @@ contract AssociationSetRegistry is IAssociationSetRegistry {
         uint256 count = rootSequence < ROOT_HISTORY_SIZE ? uint256(rootSequence) : ROOT_HISTORY_SIZE;
         uint256 idx = currentRootIndex;
         for (uint256 i = 0; i < count; ++i) {
+            // slither-disable-next-line incorrect-equality -- Poseidon Merkle root hash equality lookup
             if (rootHistory[idx].root == root) return true;
             idx = idx == 0 ? ROOT_HISTORY_SIZE - 1 : idx - 1;
         }

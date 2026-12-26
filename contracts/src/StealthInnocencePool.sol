@@ -195,10 +195,12 @@ contract StealthInnocencePool is IPPEntrypoint, IPPPool {
 
         uint256 recipientAmount = params.value - params.relayerFee;
         if (recipientAmount != 0) {
+            // slither-disable-next-line arbitrary-send-eth -- recipient is cryptographically bound into contextHash verified by Groth16Verifier
             (bool sentRecipient,) = params.recipient.call{value: recipientAmount}("");
             if (!sentRecipient) revert TransferFailed();
         }
         if (params.relayerFee != 0) {
+            // slither-disable-next-line arbitrary-send-eth -- relayer and relayerFee are cryptographically bound into contextHash verified by Groth16Verifier
             (bool sentRelayer,) = params.relayer.call{value: params.relayerFee}("");
             if (!sentRelayer) revert TransferFailed();
         }

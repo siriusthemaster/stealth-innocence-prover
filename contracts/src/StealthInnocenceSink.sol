@@ -33,6 +33,7 @@ contract StealthInnocenceForwarder {
         if (token == address(0)) {
             uint256 bal = address(this).balance;
             if (bal != 0) {
+                // slither-disable-next-line unused-return -- commitment return value is deterministic from precommitment and bal
                 IPPEntrypoint(ENTRYPOINT).deposit{value: bal}(PRECOMMITMENT);
             }
         }

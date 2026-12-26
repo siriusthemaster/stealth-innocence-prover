@@ -180,13 +180,13 @@ describe("stealth-innocence-prover SDK", () => {
 
   it("verifies llms.txt exists and documents the repository cleanly", () => {
     const llmsPath = resolve(REPO_ROOT, "llms.txt");
-    if (existsSync(llmsPath)) {
-      const txt = readFileSync(llmsPath, "utf8");
-      assert.ok(txt.includes("StealthInnocencePool"));
-      assert.ok(txt.includes("AssociationSetRegistry"));
-      assert.ok(txt.includes("generateInnocenceProof"));
-      assert.equal(txt.includes("—"), false);
-      assert.equal(txt.includes("–"), false);
-    }
+    assert.ok(existsSync(llmsPath), "llms.txt must exist at repository root");
+    const txt = readFileSync(llmsPath, "utf8");
+    assert.ok(txt.includes("StealthInnocencePool"));
+    assert.ok(txt.includes("AssociationSetRegistry"));
+    assert.ok(txt.includes("generateInnocenceProof"));
+    assert.equal(txt.includes("\u2014"), false);
+    assert.equal(txt.includes("\u2013"), false);
+    assert.equal(/\b(ephemeral|audited|kol|railgun)\b|eph\.money|\$eph/i.test(txt), false);
   });
 });

@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  foundry:
+    name: Foundry Groth16, Fuzz & Invariants
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: foundry-rs/foundry-toolchain@v1
+      - name: Build contracts
+        working-directory: contracts
+        run: forge build
+      - name: Commit-SHA-seeded Foundry tests, BN254 Groth16 precompile 0x08 & invariants
+        working-directory: contracts
+        run: |
+          SEED="0x$(echo "$GITHUB_SHA" | cut -c1-16)"
+          echo "Using commit-SHA fuzz seed: $SEED"
+          forge test --fuzz-seed "$SEED" -vv
+
+  sdk:
+    name: TypeScript ZK SDK, Typecheck & llms.txt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: TypeScript strict typecheck
+        run: npm run typecheck
+      - name: Run ZK SDK tests (real BN254 Groth16 proof, zero-outbound, llms.txt)
+        run: npm run test:sdk
+
+  slither:
+    name: Slither Static Analysis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: foundry-rs/foundry-toolchain@v1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Slither
+        run: pip install --no-cache-dir slither-analyzer
+      - name: Run Slither (--fail-high)
+        working-directory: contracts
+        run: slither . --filter-paths "lib/|test/" --fail-high
