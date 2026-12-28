@@ -6,18 +6,13 @@ import {StdInvariant} from "forge-std/StdInvariant.sol";
 import {Poseidon2Deployer} from "../../src/Poseidon2Deployer.sol";
 import {AssociationSetRegistry} from "../../src/AssociationSetRegistry.sol";
 import {StealthInnocencePool} from "../../src/StealthInnocencePool.sol";
-import {IGroth16Verifier} from "../../src/interfaces/IStealthSink.sol";
+import {IInnocenceVerifier} from "../../src/interfaces/IInnocenceVerifier.sol";
 
 /// @notice Deterministic verifier used only in stateful invariant fuzzing so Foundry can fuzz
 /// thousands of deposit/sweep/ASP-rotation sequences without generating 10,000 Groth16 proofs.
 /// Real BN254 Groth16 pairing verification is tested end-to-end in StealthInnocencePool.t.sol.
-contract FuzzAcceptVerifier is IGroth16Verifier {
-    function verifyProof(
-        uint256[2] calldata,
-        uint256[2][2] calldata,
-        uint256[2] calldata,
-        uint256[5] calldata _pubSignals
-    ) external pure returns (bool) {
+contract FuzzAcceptVerifier is IInnocenceVerifier {
+    function verify(bytes calldata, uint256[5] calldata _pubSignals) external pure returns (bool) {
         return _pubSignals[0] != 0 && _pubSignals[1] != 0 && _pubSignals[2] != 0 && _pubSignals[3] != 0;
     }
 }

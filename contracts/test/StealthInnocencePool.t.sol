@@ -9,6 +9,7 @@ import {AssociationSetRegistry} from "../src/AssociationSetRegistry.sol";
 import {StealthInnocencePool} from "../src/StealthInnocencePool.sol";
 import {StealthInnocenceSink, StealthInnocenceForwarder} from "../src/StealthInnocenceSink.sol";
 import {IPoseidon2} from "../src/interfaces/IStealthSink.sol";
+import {Groth16InnocenceVerifierAdapter} from "../src/verifiers/Groth16InnocenceVerifierAdapter.sol";
 
 contract StealthInnocencePoolTest is Test {
     using stdJson for string;
@@ -18,6 +19,7 @@ contract StealthInnocencePoolTest is Test {
     string internal constant GENESIS_CID = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";
 
     Groth16Verifier internal verifier;
+    Groth16InnocenceVerifierAdapter internal adapter;
     IPoseidon2 internal poseidon;
     AssociationSetRegistry internal aspRegistry;
     StealthInnocencePool internal pool;
@@ -48,9 +50,16 @@ contract StealthInnocencePoolTest is Test {
         verifier = new Groth16Verifier(); // nonce 0
         poseidon = IPoseidon2(Poseidon2Deployer.deploy()); // nonce 1
         aspRegistry = new AssociationSetRegistry(GOVERNANCE, 0, expectedAspRoot, GENESIS_CID); // nonce 2
-        pool = new StealthInnocencePool(address(verifier), address(poseidon), address(aspRegistry)); // nonce 3
+        // Predicted CREATE address of this test contract's next deployment (the adapter).
+        adapter = Groth16InnocenceVerifierAdapter(
+            vm.computeCreateAddress(address(this), vm.getNonce(address(this)))
+        );
+        pool = new StealthInnocencePool(address(adapter), address(poseidon), address(aspRegistry)); // nonce 3
         sink = new StealthInnocenceSink(address(pool)); // nonce 4
         vm.stopPrank();
+
+        // Deployed by the test contract, so DEPLOYER nonces and the fixture pool address are unchanged.
+        assertEq(address(new Groth16InnocenceVerifierAdapter(address(verifier))), address(adapter));
 
         address expectedPool = fixtureJson.readAddress(".poolAddress");
         assertEq(address(pool), expectedPool, "deterministic pool address mismatch");

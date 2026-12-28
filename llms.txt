@@ -6,9 +6,11 @@ Author: Sirius (@siriusthemaster)
 ## Repository Layout
 - circuits/innocence.circom: Depth-16 dual Poseidon(2) Merkle inclusion + nullifier + value + contextHash binding Groth16 circuit (18,090 R1CS constraints).
 - contracts/src/AssociationSetRegistry.sol: ASP root registry with 64-entry monotonic ring buffer, timelocked updates, IPFS metadata CID binding, emergency pause, and two-step governance.
-- contracts/src/StealthInnocencePool.sol: Native ETH deposit pool (IPPEntrypoint / IPPPool compatible) with on-chain depth-16 Poseidon(2) incremental Merkle tree, dual-root Groth16 verification, strict nullifier set, and EIP-7702 delegated EOA compatibility.
+- contracts/src/StealthInnocencePool.sol: Native ETH deposit pool (IPPEntrypoint / IPPPool compatible) with on-chain depth-16 Poseidon(2) incremental Merkle tree, dual-root innocence verification through an immutable IInnocenceVerifier (Groth16 via adapter), strict nullifier set, and EIP-7702 delegated EOA compatibility.
 - contracts/src/StealthInnocenceSink.sol: IStealthSink adapter with exact 7702-receive PrivacyPoolsSink 64-byte params layout and MED-04 non-zero recovery guard.
 - contracts/src/Groth16Verifier.sol: snarkjs-generated BN254 pairing verifier using EVM precompile 0x08.
+- contracts/src/interfaces/IInnocenceVerifier.sol: Proof-system-agnostic verifier interface verify(bytes proof, uint256[5] pubSignals) over the fixed statement [stateRoot, aspRoot, nullifierHash, withdrawnValue, contextHash].
+- contracts/src/verifiers/Groth16InnocenceVerifierAdapter.sol: Immutable adapter exposing the snarkjs BN254 Groth16 verifier as IInnocenceVerifier; expects an exact 256-byte proof and reverts InvalidProofLength otherwise.
 - contracts/src/Poseidon2Deployer.sol: Deploys circomlibjs-exact BN254 Poseidon(2) bytecode.
 - sdk/src/poseidon.ts: deriveStealthNote, poseidon1, poseidon2, computeContextHash, encodeSinkParams.
 - sdk/src/merkle.ts: PoseidonMerkleTree matching on-chain incremental Merkle tree roots bit-for-bit.

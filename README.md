@@ -29,7 +29,8 @@ StealthInnocencePool (IPPEntrypoint, IPPPool)
       * checks stateRoot in pool history
       * checks aspRoot in AssociationSetRegistry (timelocked, IPFS CID bound, pausable)
       * checks nullifierSpent[nullifierHash] == false
-      * verifies BN254 Groth16 proof via Groth16Verifier (EVM precompile 0x08)
+      * verifies the innocence proof via an immutable IInnocenceVerifier bound at deploy time
+      * Groth16InnocenceVerifierAdapter wraps Groth16Verifier (BN254 pairing, EVM precompile 0x08)
       * transfers ETH to standard EOA, EIP-7702 delegated EOA (0xef0100), or smart contract
 ```
 
@@ -50,7 +51,18 @@ File: `circuits/innocence.circom` (Circom 2.1.6+, compiled with Circom 2.2.2)
 | Operation | Measured Gas |
 | --- | --- |
 | `Groth16Verifier.verifyProof` (BN254 pairing check, 5 public inputs) | `222,271` |
-| `StealthInnocencePool.sweepWithInnocenceProof` (end-to-end sweep + relayer payout) | `399,727` |
+| `StealthInnocencePool.sweepWithInnocenceProof` (end-to-end sweep + relayer payout, via Groth16 adapter) | `407,983` |
+
+## Proof-System-Agnostic Verifier
+
+`StealthInnocencePool` binds `IInnocenceVerifier public immutable VERIFIER`, chosen once in the constructor. There is no setter or admin path, so the trust model is unchanged: moving to another proof system means deploying a new pool.
+
+- `contracts/src/interfaces/IInnocenceVerifier.sol`: `verify(bytes proof, uint256[5] pubSignals) view returns (bool)`.
+- Public statement, identical for every proof system: `[stateRoot, aspRoot, nullifierHash, withdrawnValue, contextHash]`.
+- `contracts/src/verifiers/Groth16InnocenceVerifierAdapter.sol`: wraps the snarkjs `IGroth16Verifier`. The proof is exactly 256 bytes, eight words `pA[0], pA[1], pB[0][0], pB[0][1], pB[1][0], pB[1][1], pC[0], pC[1]` (snarkjs Solidity order). Any other length reverts with `InvalidProofLength`.
+- `sweepWithInnocenceProof(bytes proof, SweepParams params)` is the generic entry point. The existing `sweepWithInnocenceProof(Groth16Proof proof, SweepParams params)` overload re-encodes the tuple into the same 256 bytes.
+- The pool treats a verifier revert, empty return data, or return data other than one 32-byte word equal to 1 as `InvalidProof`.
+- A future post-quantum verifier, for example a STARK verifier over the same Poseidon BN254 trees, can implement `IInnocenceVerifier` and prove the same statement against existing deposits. `contracts/test/GenericInnocenceVerifier.t.sol` binds a mock alternative verifier at deploy time without changing the pool.
 
 ## #build
 

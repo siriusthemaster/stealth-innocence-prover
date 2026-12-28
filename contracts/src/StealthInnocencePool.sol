@@ -5,14 +5,15 @@ import {
     IPPEntrypoint,
     IPPPool,
     IPoseidon2,
-    IGroth16Verifier,
     IAssociationSetRegistry
 } from "./interfaces/IStealthSink.sol";
+import {IInnocenceVerifier} from "./interfaces/IInnocenceVerifier.sol";
 
 /// @title StealthInnocencePool
 /// @notice Privacy Pools ETH deposit and non-interactive innocence sweep contract wired to
 /// 7702-receive / PrivacyPoolsSink interfaces. Maintains an on-chain depth-16 Poseidon(2)
-/// incremental Merkle tree and verifies BN254 Groth16 dual-root proofs (stateRoot + aspRoot).
+/// incremental Merkle tree and verifies dual-root innocence proofs (stateRoot + aspRoot)
+/// through a proof-system-agnostic IInnocenceVerifier bound immutably at deploy time.
 contract StealthInnocencePool is IPPEntrypoint, IPPPool {
     uint256 public constant TREE_DEPTH = 16;
     uint256 public constant MAX_LEAVES = 1 << TREE_DEPTH; // 65,536
@@ -37,7 +38,10 @@ contract StealthInnocencePool is IPPEntrypoint, IPPPool {
         uint256 relayerFee;
     }
 
-    IGroth16Verifier public immutable VERIFIER;
+    /// @notice Proof-system-agnostic verifier fixed at deployment. There is no setter: whoever
+    /// could replace the verifier could drain the pool, so changing the proof system means
+    /// deploying a new pool (which can read this pool's root history) rather than an admin swap.
+    IInnocenceVerifier public immutable VERIFIER;
     IPoseidon2 public immutable POSEIDON;
     IAssociationSetRegistry public immutable ASP_REGISTRY;
     uint256 public immutable POOL_SCOPE;
@@ -97,11 +101,13 @@ contract StealthInnocencePool is IPPEntrypoint, IPPPool {
         _locked = 1;
     }
 
+    /// @param verifier An IInnocenceVerifier, for example Groth16InnocenceVerifierAdapter wrapping
+    /// the snarkjs BN254 Groth16 verifier, or a future post-quantum verifier.
     constructor(address verifier, address poseidon, address aspRegistry) {
         if (verifier == address(0) || poseidon == address(0) || aspRegistry == address(0)) {
             revert ZeroAddress();
         }
-        VERIFIER = IGroth16Verifier(verifier);
+        VERIFIER = IInnocenceVerifier(verifier);
         POSEIDON = IPoseidon2(poseidon);
         ASP_REGISTRY = IAssociationSetRegistry(aspRegistry);
         POOL_SCOPE = uint256(keccak256(abi.encodePacked(address(this), block.chainid, NATIVE_ASSET)))
@@ -154,10 +160,25 @@ contract StealthInnocencePool is IPPEntrypoint, IPPPool {
 
     /// @notice Sweep a stealth deposit privately using a non-interactive Groth16 innocence proof.
     /// Compatible with standard EOAs, EIP-7702 delegated EOAs, and smart contract recipients.
-    function sweepWithInnocenceProof(Groth16Proof calldata proof, SweepParams calldata params)
-        external
-        nonReentrant
-    {
+    /// @dev Kept for callers that pass the Groth16 tuple. The proof is re-encoded as the
+    /// canonical 256-byte IInnocenceVerifier proof and verified through the same path as
+    /// sweepWithInnocenceProof(bytes, SweepParams).
+    function sweepWithInnocenceProof(Groth16Proof calldata proof, SweepParams calldata params) external nonReentrant {
+        _sweep(
+            abi.encodePacked(
+                proof.pA[0], proof.pA[1], proof.pB[0][0], proof.pB[0][1], proof.pB[1][0], proof.pB[1][1], proof.pC[0], proof.pC[1]
+            ),
+            params
+        );
+    }
+
+    /// @notice Sweep a stealth deposit privately using a proof-system-agnostic innocence proof.
+    /// @param proof Opaque proof bytes interpreted by the immutable VERIFIER.
+    function sweepWithInnocenceProof(bytes calldata proof, SweepParams calldata params) external nonReentrant {
+        _sweep(proof, params);
+    }
+
+    function _sweep(bytes memory proof, SweepParams calldata params) private {
         if (params.value == 0) revert ZeroValue();
         if (params.recipient == address(0)) revert ZeroAddress();
         if (params.nullifierHash == 0 || params.nullifierHash >= SNARK_SCALAR_FIELD) revert InvalidNullifier();
@@ -177,8 +198,11 @@ contract StealthInnocencePool is IPPEntrypoint, IPPPool {
             contextHash
         ];
 
-        bool ok = VERIFIER.verifyProof(proof.pA, proof.pB, proof.pC, pubSignals);
-        if (!ok) revert InvalidProof();
+        // The verifier is untrusted code chosen at deploy time. A revert, empty return data, or
+        // return data other than exactly one word equal to 1 is treated as an invalid proof.
+        (bool success, bytes memory ret) =
+            address(VERIFIER).staticcall(abi.encodeCall(IInnocenceVerifier.verify, (proof, pubSignals)));
+        if (!success || ret.length != 32 || abi.decode(ret, (uint256)) != 1) revert InvalidProof();
 
         nullifierSpent[params.nullifierHash] = true;
         totalActiveDeposits -= params.value;
@@ -206,7 +230,7 @@ contract StealthInnocencePool is IPPEntrypoint, IPPPool {
         }
     }
 
-    /// @notice Computes the public contextHash bound inside the Groth16 circuit.
+    /// @notice Computes the public contextHash bound inside the innocence circuit.
     function computeContextHash(address recipient, address relayer, uint256 relayerFee)
         public
         view
