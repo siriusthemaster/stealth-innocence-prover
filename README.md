@@ -52,6 +52,8 @@ File: `circuits/innocence.circom` (Circom 2.1.6+, compiled with Circom 2.2.2)
 | --- | --- |
 | `Groth16Verifier.verifyProof` (BN254 pairing check, 5 public inputs) | `222,271` |
 | `StealthInnocencePool.sweepWithInnocenceProof` (end-to-end sweep + relayer payout, via Groth16 adapter) | `407,983` |
+| `HashBasedInnocenceVerifierAdapter.verify` (Keccak-256 Merkle path, depth 3, including call overhead) | `9,662` |
+| `StealthInnocencePool.sweepWithInnocenceProof` (end-to-end sweep + relayer payout, via hash-based adapter, depth 3) | `190,135` |
 
 ## Proof-System-Agnostic Verifier
 
@@ -63,6 +65,8 @@ File: `circuits/innocence.circom` (Circom 2.1.6+, compiled with Circom 2.2.2)
 - `sweepWithInnocenceProof(bytes proof, SweepParams params)` is the generic entry point. The existing `sweepWithInnocenceProof(Groth16Proof proof, SweepParams params)` overload re-encodes the tuple into the same 256 bytes.
 - The pool treats a verifier revert, empty return data, or return data other than one 32-byte word equal to 1 as `InvalidProof`.
 - A future post-quantum verifier, for example a STARK verifier over the same Poseidon BN254 trees, can implement `IInnocenceVerifier` and prove the same statement against existing deposits. `contracts/test/GenericInnocenceVerifier.t.sol` binds a mock alternative verifier at deploy time without changing the pool.
+- `contracts/src/verifiers/HashBasedInnocenceVerifierAdapter.sol`: a second, real, non-BN254 verifier. It uses only Keccak-256 and checks a transparent Merkle inclusion proof that the exact 5-field statement is a leaf of an immutable statement tree (`STATEMENT_ROOT`, `TREE_DEPTH`) fixed in its constructor. Leaf: `keccak256(0x00 || STATEMENT_DOMAIN || s0 || s1 || s2 || s3 || s4)`. Node: `keccak256(0x01 || left || right)`. The proof is exactly `32 + 32 * TREE_DEPTH` bytes: the leaf index, then one sibling per level. A wrong length or an index outside the tree returns false. No pairing or BN254 precompile is called.
+- Scope of the hash-based adapter: it proves that the statement is in the statement set committed by `STATEMENT_ROOT`. It does not prove knowledge of a deposit secret, a nullifier preimage or an association-set path, and the statement set is curated off chain by whoever deploys the adapter. The proof is transparent. It shows that the pool is not locked to BN254 Groth16; it is not a zero-knowledge replacement for Groth16. `contracts/test/HashBasedInnocenceVerifierAdapter.t.sol` deploys the unchanged pool with this adapter and covers a successful sweep, double spend, tampered recipient, relayer fee and nullifier, wrong length, out-of-range index, mutated sibling, cross-rejection between the Groth16 and hash-based proofs, and fuzz tests that bind every public signal.
 
 ## #build
 
